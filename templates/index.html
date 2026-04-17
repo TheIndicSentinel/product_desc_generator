@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ title }}</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20260303-3" />
+</head>
+<body>
+<div class="page">
+
+  <!-- Header -->
+  <header class="site-header">
+    <div class="site-title">Product Description Generator</div>
+    <div class="site-subtitle">Input analysis · Strategy decision · Generation · Validation · Refinement</div>
+  </header>
+
+  <!-- Input form -->
+  <div class="section">
+    <div class="section-label">Input</div>
+
+    <div class="input-form">
+      <div class="form-row">
+        <input
+          id="titleInput"
+          type="text"
+          placeholder="Product title  (e.g. Sony WH-1000XM5 Wireless Headphones Black)"
+          autocomplete="off"
+          spellcheck="false"
+        />
+      </div>
+
+      <div class="form-row">
+        <textarea
+          id="supplierInput"
+          placeholder="Supplier text (optional)  — paste bullet points or notes here"
+          spellcheck="false"
+        ></textarea>
+      </div>
+
+      <div class="form-row-inline">
+        <button class="primary" id="runBtn" onclick="generate()">Generate</button>
+      </div>
+    </div>
+
+    <div class="progress" id="progress"><div class="progress-fill"></div></div>
+    <div class="error-msg" id="errorMsg"></div>
+  </div>
+
+  <!-- Results -->
+  <div id="results">
+    <div class="section-label">Output</div>
+    <div class="result-block">
+
+      <!-- Description -->
+      <div class="result-row">
+        <div class="result-key">Description</div>
+        <div class="result-val" id="rDescription">—</div>
+      </div>
+
+      <!-- Attributes used -->
+      <div class="result-row">
+        <div class="result-key">Attributes Used</div>
+        <div class="result-val" id="rAttributes">—</div>
+      </div>
+
+      <!-- Assumptions -->
+      <div class="result-row">
+        <div class="result-key">Assumptions</div>
+        <div class="result-val" id="rAssumptions">—</div>
+      </div>
+
+      <!-- Validation -->
+      <div class="result-row">
+        <div class="result-key">Validation</div>
+        <div class="result-val" id="rValidation">—</div>
+      </div>
+
+      <!-- Decision trace -->
+      <div class="result-row">
+        <div class="result-key">Decision Trace</div>
+        <div class="result-val" id="rDecision">—</div>
+      </div>
+
+      <!-- Refinement steps -->
+      <div class="result-row">
+        <div class="result-key">Refinement Steps</div>
+        <div class="result-val" id="rRefinement">—</div>
+      </div>
+
+      <!-- Stop reason -->
+      <div class="result-row">
+        <div class="result-key">Stop Reason</div>
+        <div class="result-val" id="rStop">—</div>
+      </div>
+
+      <!-- Full JSON output -->
+      <div class="result-row code-row">
+        <div class="result-key">Full JSON Output</div>
+        <pre class="code-block" id="rJson"></pre>
+      </div>
+
+    </div>
+  </div>
+
+  <footer class="site-footer">
+    <span>FastAPI · Pydantic · Python 3.10+</span>
+    <span id="footerTs"></span>
+  </footer>
+
+</div><!-- /page -->
+
+<script>
+  function setLoading(on) {
+    document.getElementById("runBtn").disabled = on;
+    document.getElementById("progress").classList.toggle("active", on);
+    if (on) {
+      document.getElementById("errorMsg").classList.remove("show");
+      document.getElementById("results").style.display = "none";
+    }
+  }
+
+  function showError(msg) {
+    const el = document.getElementById("errorMsg");
+    el.textContent = msg;
+    el.classList.add("show");
+  }
+
+  function humanStop(raw) {
+    if (!raw) return raw;
+    const m1 = raw.match(/validation_passed_on_iteration_(\d+)/);
+    if (m1) return `Validation passed on iteration ${m1[1]}`;
+    const m2 = raw.match(/validation_passed_after_refinement_on_iteration_(\d+)/);
+    if (m2) return `Validation passed after refinement on iteration ${m2[1]}`;
+    if (raw === "max_iterations_reached") return "Max iterations reached without passing validation";
+    return raw;
+  }
+
+  function renderList(items, emptyText) {
+    if (!items || items.length === 0) {
+      return `<ul class="result-list empty-list"><li>${emptyText}</li></ul>`;
+    }
+    const lis = items.map(item => `<li>${escHtml(item)}</li>`).join("");
+    return `<ul class="result-list">${lis}</ul>`;
+  }
+
+  function renderPipelineLog(steps) {
+    if (!steps || steps.length === 0) {
+      return '<span style="color:var(--text-3);font-size:0.83rem;">No refinement needed</span>';
+    }
+    const rows = steps.map((s, i) =>
+      `<div class="pipeline-step">
+        <span class="step-index">${String(i + 1).padStart(2, "0")}.</span>
+        <span>${escHtml(s)}</span>
+      </div>`
+    ).join("");
+    return `<div class="pipeline-log">${rows}</div>`;
+  }
+
+  function escHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  async function generate() {
+    const title = document.getElementById("titleInput").value.trim();
+    const supplier = document.getElementById("supplierInput").value.trim();
+    if (!title) { showError("Please enter a product title."); return; }
+
+    setLoading(true);
+
+    try {
+      const res = await fetch("/api/generate-description", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ product_title: title, supplier_text: supplier }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+      renderResult(data);
+
+    } catch (e) {
+      showError("Error: " + e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function renderResult(data) {
+    document.getElementById("rDescription").textContent = data.description || "—";
+
+    document.getElementById("rAttributes").innerHTML =
+      renderList(data.attributes_used, "None");
+
+    document.getElementById("rAssumptions").innerHTML =
+      renderList(data.assumptions_made, "None");
+
+    const vEl = document.getElementById("rValidation");
+    vEl.innerHTML = data.validation_passed
+      ? '<span class="badge pass">&#10003; Passed</span>'
+      : '<span class="badge fail">&#10005; Failed</span>';
+
+    document.getElementById("rRefinement").innerHTML =
+      renderPipelineLog(data.refinement_steps);
+
+    document.getElementById("rStop").textContent = humanStop(data.stop_reason);
+    document.getElementById("rDecision").textContent = data.decision_trace
+      ? JSON.stringify(data.decision_trace)
+      : "—";
+
+    document.getElementById("rJson").textContent =
+      JSON.stringify(data, null, 2);
+
+    document.getElementById("footerTs").textContent =
+      new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+    document.getElementById("results").style.display = "block";
+  }
+
+  // Allow Cmd/Ctrl+Enter to submit
+  document.addEventListener("keydown", e => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") generate();
+  });
+</script>
+</body>
+</html>
